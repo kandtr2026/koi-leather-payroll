@@ -111,7 +111,9 @@ def export_individual_salary(emp_name, df_results, df_details):
         if col in display_log.columns:
             display_log[col] = display_log[col].fillna(0)
     
-    display_log['Ghi chú'] = full_log.apply(lambda r: '' if pd.notna(r.get('Check-in')) else 'Vắng/Thiếu dữ liệu', axis=1)
+    display_log['Ghi chú'] = full_log.apply(
+        lambda r: (r.get('Note') if isinstance(r.get('Note'), str) and r.get('Note') else
+                   ('' if pd.notna(r.get('Check-in')) else 'Vắng/Thiếu dữ liệu')), axis=1)
 
     output = io.BytesIO()
     with pd.ExcelWriter(output, engine='xlsxwriter') as writer:
@@ -240,11 +242,20 @@ with tab1:
                     st.warning("Bảng hiện đang trống.")
 
             std_days = st.number_input("Số ngày công chuẩn (VD: 26)", value=26, min_value=1)
+            holidays_txt = st.text_input(
+                "Ngày nghỉ CÓ LƯƠNG (vd ngày văn hoá) — dd/mm/yyyy, cách nhau dấu phẩy",
+                value="", help="NV lương tháng/ngày không chấm công ngày này vẫn được 1 công đủ.")
+            paid_holidays = []
+            for _h in [x.strip() for x in holidays_txt.split(',') if x.strip()]:
+                try:
+                    paid_holidays.append(datetime.strptime(_h, "%d/%m/%Y").date())
+                except ValueError:
+                    st.error(f"Ngày '{_h}' sai định dạng dd/mm/yyyy")
             
             if st.button("🚀 Bắt đầu Tính toán", type="primary"):
                 if 'temp_preview' in st.session_state:
                     try:
-                        calc = SalaryCalculator(st.session_state['temp_preview'], get_staff_data(), std_days)
+                        calc = SalaryCalculator(st.session_state['temp_preview'], get_staff_data(), std_days, paid_holidays)
                         calc.process_timeintervals()
                         st.session_state['salary_results'] = calc.calculate_monthly_salary()
                         st.session_state['salary_details'] = calc.df_final
@@ -501,6 +512,8 @@ with tab3:
 
     with st.expander("💡 Giải thích ký hiệu và công thức"):
         st.info("""
+        - **Lương ngày (tháng/ngày)**: tính theo PHÚT làm trong khung 9:00–18:00 (trừ trưa 12–13) × đơn giá phút. 480 phút = 1 công. Không còn trừ phạt trễ/sớm riêng.
+        - **Ngày nghỉ có lương**: nhập ở ô bên trái, NV nghỉ ngày đó vẫn được 1 công.
         - **Giờ OT**: Tính từ sau 18:30 (áp dụng cho Thợ thủ công). Hệ số x1.2.
         - **Chủ Nhật**: Tính 200% đơn giá ngày cho bộ phận Sản xuất.
         - **Lương Giờ**: Được quy đổi từ Lương tháng / 26 ngày / 8 giờ.
