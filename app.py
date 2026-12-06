@@ -1,6 +1,8 @@
 import streamlit as st
 import pandas as pd
 from core_logic import SalaryCalculator
+from excel_export import build_total_workbook, build_individual_workbook
+from seller_revenue import seller_orders
 import os
 import io
 from datetime import datetime
@@ -36,97 +38,9 @@ def normalize_name(name):
     return s
 
 def export_individual_salary(emp_name, df_results, df_details):
-    """Tạo file Excel chi tiết cho một nhân viên."""
-    target_name = str(emp_name).strip()
-    target_norm = normalize_name(target_name)
-    
-    # Lấy dòng tổng hợp
-    summary_row = df_results[df_results['Tên'].astype(str).str.strip() == target_name]
-    
-    # Clone và chuẩn hóa
-    df_det = df_details.copy()
-    df_det['Name'] = df_det['Name'].astype(str).str.strip()
-    df_det['_name_norm'] = df_det['Name'].apply(normalize_name)
-    
-    # Chuẩn hóa Date: dùng smart_parse rồi normalize
-    if pd.api.types.is_datetime64_any_dtype(df_det['Date']):
-        df_det['Date'] = df_det['Date'].dt.normalize()
-    else:
-        df_det['Date'] = SalaryCalculator.smart_parse_dates(df_det['Date']).dt.normalize()
-    
-    # --- TÌM NHÂN VIÊN ---
-    emp_data = df_det[df_det['_name_norm'] == target_norm].copy()
-    
-    if emp_data.empty:
-        emp_data = df_det[df_det['_name_norm'].str.contains(target_norm, na=False, regex=False)].copy()
-    
-    if emp_data.empty:
-        mask = df_det['_name_norm'].apply(lambda x: x in target_norm or target_norm in x)
-        emp_data = df_det[mask].copy()
-    
-    # --- XÁC ĐỊNH THÁNG từ dữ liệu của NV ---
-    if not emp_data.empty and not emp_data['Date'].dropna().empty:
-        emp_months = emp_data['Date'].dropna().dt.to_period('M')
-        ref_period = emp_months.mode().iloc[0]
-    elif not df_det['Date'].dropna().empty:
-        all_months = df_det['Date'].dropna().dt.to_period('M')
-        ref_period = all_months.mode().iloc[0]
-    else:
-        return None
-    
-    min_date = ref_period.start_time.normalize()
-    last_day = calendar.monthrange(min_date.year, min_date.month)[1]
-    max_date = min_date.replace(day=last_day)
-    
-    # Tạo dải ngày đầy đủ
-    all_days = pd.date_range(start=min_date, end=max_date).normalize()
-    all_days_df = pd.DataFrame({'Date': all_days})
-    
-    # Merge
-    full_log = pd.merge(all_days_df, emp_data, on='Date', how='left')
-    
-    # Đảm bảo tất cả cột tồn tại
-    required_cols = ['Check-in', 'Check-out', 'IsSunday', 'Late_Min', 'Early_Min', 
-                     'OT_Hours', 'Work_Day', 'Daily_Pay', 'Sunday_Bonus', 'Penalty_Amt', 'OT_Amt']
-    for col in required_cols:
-        if col not in full_log.columns:
-            full_log[col] = 0
-    
-    export_columns = {
-        'Date': 'Ngày', 'Check-in': 'Giờ Vào', 'Check-out': 'Giờ Ra',
-        'IsSunday': 'Chủ Nhật?', 'Late_Min': 'Trễ (Phút)', 'Early_Min': 'Sớm (Phút)',
-        'OT_Hours': 'OT (Giờ)', 'Work_Day': 'Công', 'Daily_Pay': 'Lương Ngày',
-        'Sunday_Bonus': 'Thưởng CN', 'Penalty_Amt': 'Tiền Phạt', 'OT_Amt': 'Tiền OT'
-    }
-    
-    display_log = full_log[list(export_columns.keys())].copy()
-    display_log.rename(columns=export_columns, inplace=True)
-    display_log['Ngày'] = display_log['Ngày'].dt.strftime('%d/%m/%Y')
-    
-    full_log['IsSunday'] = full_log['Date'].dt.weekday == 6
-    display_log['Chủ Nhật?'] = full_log['IsSunday'].apply(lambda x: 'X' if x else '')
-    
-    num_cols = ['Trễ (Phút)', 'Sớm (Phút)', 'OT (Giờ)', 'Công', 'Lương Ngày', 'Thưởng CN', 'Tiền Phạt', 'Tiền OT']
-    for col in num_cols:
-        if col in display_log.columns:
-            display_log[col] = display_log[col].fillna(0)
-    
-    display_log['Ghi chú'] = full_log.apply(
-        lambda r: (r.get('Note') if isinstance(r.get('Note'), str) and r.get('Note') else
-                   ('' if pd.notna(r.get('Check-in')) else 'Vắng/Thiếu dữ liệu')), axis=1)
-
-    output = io.BytesIO()
-    with pd.ExcelWriter(output, engine='xlsxwriter') as writer:
-        summary_row.to_excel(writer, index=False, sheet_name="Tổng hợp lương")
-        display_log.to_excel(writer, index=False, sheet_name="Bảng chấm công chi tiết")
-        
-        workbook = writer.book
-        worksheet = writer.sheets["Bảng chấm công chi tiết"]
-        header_format = workbook.add_format({'bold': True, 'bg_color': '#D7E4BC', 'border': 1})
-        for col_num, value in enumerate(display_log.columns.values):
-            worksheet.write(0, col_num, value, header_format)
-            
-    return output.getvalue()
+    """File Excel từng NV — có công thức (excel_export.py)."""
+    return build_individual_workbook(emp_name, df_results, df_details, st.session_state.get('std_days', 25),
+                                     staff=st.session_state.get('staff_now'), orders=st.session_state.get('orders'))
 
 # --- TABS ---
 tab1, tab2, tab3 = st.tabs(["🚀 Tính Lương", "👥 Cấu hình Nhân viên", "📊 Thống kê & Biểu đồ"])
@@ -241,7 +155,7 @@ with tab1:
                 else:
                     st.warning("Bảng hiện đang trống.")
 
-            std_days = st.number_input("Số ngày công chuẩn (VD: 26)", value=26, min_value=1)
+            std_days = st.number_input("Số ngày công chuẩn", value=25, min_value=1)
             holidays_txt = st.text_input(
                 "Ngày nghỉ CÓ LƯƠNG (vd ngày văn hoá) — dd/mm/yyyy, cách nhau dấu phẩy",
                 value="", help="NV lương tháng/ngày không chấm công ngày này vẫn được 1 công đủ.")
@@ -255,10 +169,28 @@ with tab1:
             if st.button("🚀 Bắt đầu Tính toán", type="primary"):
                 if 'temp_preview' in st.session_state:
                     try:
-                        calc = SalaryCalculator(st.session_state['temp_preview'], get_staff_data(), std_days, paid_holidays)
+                        staff_now = get_staff_data()
+                        _d = SalaryCalculator.smart_parse_dates(st.session_state['temp_preview']['Date']).dropna()
+                        _p = _d.dt.to_period('M').mode().iloc[0]
+                        try:
+                            orders = seller_orders(_p.month, _p.year)
+                        except Exception as _e:
+                            orders = []
+                            st.warning(f"Không đọc được doanh thu AppSheet ({_e}) — dùng cột Revenue nhập tay.")
+                        if orders and 'Seller' in staff_now.columns:
+                            _rev = {}
+                            for _o in orders: _rev[_o[2]] = _rev.get(_o[2], 0) + _o[3]
+                            staff_now['Revenue'] = staff_now['Seller'].apply(
+                                lambda s: _rev.get(str(s).strip(), 0) if isinstance(s, str) and s.strip() else 0)
+                            st.info('Doanh thu seller tháng ' + f"{_p.month}/{_p.year} (AppSheet): " +
+                                    ', '.join(f"{k} {v:,.0f}" for k, v in _rev.items()))
+                        st.session_state['staff_now'] = staff_now
+                        st.session_state['orders'] = orders
+                        calc = SalaryCalculator(st.session_state['temp_preview'], staff_now, std_days, paid_holidays)
                         calc.process_timeintervals()
                         st.session_state['salary_results'] = calc.calculate_monthly_salary()
                         st.session_state['salary_details'] = calc.df_final
+                        st.session_state['std_days'] = std_days
                         st.success("Tính toán hoàn tất!")
                     except Exception as e:
                         st.error(f"Lỗi tính toán: {str(e)}")
@@ -293,7 +225,7 @@ with tab1:
         
         metric_col = "Ngày công/Giờ công"
         if metric_col in df_display.columns:
-            df_display[metric_col] = df_display[metric_col].apply(lambda x: f"{x:.1f}" if pd.notna(x) else "0.0")
+            df_display[metric_col] = df_display[metric_col].apply(lambda x: f"{x:g}" if pd.notna(x) else "0")
 
         if not df_display.empty:
             groups = sorted(df_display['Group Order'].unique())
@@ -308,10 +240,10 @@ with tab1:
 
                 if is_sales_group:
                     col_widths = [1.5, 1.2, 1.2, 1.2, 1.2, 1.2, 1.2, 1.2, 1.0, 1.2, 0.8]
-                    fields = ["Tên", "Chức vụ", "Lương CB", "Doanh thu", "Hoa hồng", "Công/Giờ", "Lương", "Lương CN", "Tiền OT", "Phạt", "Chi tiết"]
+                    fields = ["Tên", "Chức vụ", "Lương CB", "Doanh thu", "Hoa hồng", "Công/Giờ", "Lương", "Lương CN", "Tiền OT", "Phút làm", "Chi tiết"]
                 else:
                     col_widths = [1.5, 1.2, 1.5, 1.2, 1.5, 1.2, 1.2, 1.5, 0.8]
-                    fields = ["Tên", "Chức vụ", "Lương CB", "Công/Giờ", "Lương", "Lương CN", "Tiền OT", "Phạt", "Chi tiết"]
+                    fields = ["Tên", "Chức vụ", "Lương CB", "Công/Giờ", "Lương", "Lương CN", "Tiền OT", "Phút làm", "Chi tiết"]
                 
                 header_cols = st.columns(col_widths)
                 for i, f in enumerate(fields):
@@ -330,7 +262,7 @@ with tab1:
                         row_cols[6].write(row['Lương Ngày Thường'])
                         row_cols[7].write(row['Lương Chủ Nhật'])
                         row_cols[8].write(row['Tiền OT'])
-                        row_cols[9].write(row['Phạt (Trễ/Sớm)'])
+                        row_cols[9].write(f"{int(row['Phút làm']):,}")
                         btn_idx = 10
                     else:
                         row_cols[0].write(row['Tên'])
@@ -340,7 +272,7 @@ with tab1:
                         row_cols[4].write(row['Lương Ngày Thường'])
                         row_cols[5].write(row['Lương Chủ Nhật'])
                         row_cols[6].write(row['Tiền OT'])
-                        row_cols[7].write(row['Phạt (Trễ/Sớm)'])
+                        row_cols[7].write(f"{int(row['Phút làm']):,}")
                         btn_idx = 8
                     
                     with row_cols[btn_idx]:
@@ -378,7 +310,7 @@ with tab1:
             with m2:
                 st.metric("Tổng chi OT", f"{grand_total_ot:,.0f} đ")
             with m3:
-                st.metric("Tổng tiền phạt", f"{grand_total_penalty:,.0f} đ", delta_color="inverse")
+                st.metric("Ngày công chuẩn", f"{st.session_state.get('std_days', 25)} ngày")
 
             summary_data = {
                 "Hạng mục chi phí": [
@@ -386,7 +318,6 @@ with tab1:
                     "2. Thưởng làm ngày Chủ Nhật (100% bonus)",
                     "3. Tiền tăng ca (OT)",
                     "4. Tiền hoa hồng doanh thu (Saleman)",
-                    "5. Khấu trừ đi trễ / về sớm",
                     "TỔNG CỘNG THỰC CHI"
                 ],
                 "Số tiền (VNĐ)": [
@@ -394,15 +325,14 @@ with tab1:
                     f"{grand_total_sunday:,.0f}",
                     f"{grand_total_ot:,.0f}",
                     f"{grand_total_commission:,.0f}",
-                    f"-{grand_total_penalty:,.0f}",
                     f"**{grand_total_income:,.0f}**"
                 ]
             }
             st.table(pd.DataFrame(summary_data))
             
-            output_total = io.BytesIO()
-            with pd.ExcelWriter(output_total, engine='xlsxwriter') as writer:
-                df_results.to_excel(writer, index=False, sheet_name="Bang_Luong_Tong_Hop")
+            output_total = io.BytesIO(build_total_workbook(
+                df_results, st.session_state['salary_details'], st.session_state.get('std_days', 25),
+                staff=st.session_state.get('staff_now'), orders=st.session_state.get('orders')))
             
             dl_col1, dl_col2 = st.columns(2)
             with dl_col1:
@@ -515,8 +445,8 @@ with tab3:
         - **Lương ngày (tháng/ngày)**: tính theo PHÚT làm trong khung 9:00–18:00 (trừ trưa 12–13) × đơn giá phút. 480 phút = 1 công. Không còn trừ phạt trễ/sớm riêng.
         - **Ngày nghỉ có lương**: nhập ở ô bên trái, NV nghỉ ngày đó vẫn được 1 công.
         - **Giờ OT**: Tính từ sau 18:30 (áp dụng cho Thợ thủ công). Hệ số x1.2.
-        - **Chủ Nhật**: Tính 200% đơn giá ngày cho bộ phận Sản xuất.
-        - **Lương Giờ**: Được quy đổi từ Lương tháng / 26 ngày / 8 giờ.
+        - **Chủ Nhật**: thợ được thêm thưởng = lương phút ngày CN (tổng 200%).
+        - **Đơn giá/phút** = Lương tháng ÷ Ngày công chuẩn (mặc định 25) ÷ 480.
         - **Saleman**: Tính lương trực tiếp = (Giờ Out - Giờ In) * Đơn giá giờ.
         """)
 
@@ -525,11 +455,9 @@ with tab3:
         df_final_to_save = pd.merge(st.session_state['salary_results'], df_staff_info, on='Tên', how='left')
         df_final_to_save = df_final_to_save.sort_values(by=['Group Order', 'Tên'])
 
-        output = io.BytesIO()
-        with pd.ExcelWriter(output, engine='xlsxwriter') as writer:
-            df_final_to_save.to_excel(writer, index=False, sheet_name="Bảng Tổng Hợp")
-            if 'salary_details' in st.session_state:
-                st.session_state['salary_details'].to_excel(writer, index=False, sheet_name="Chi Tiết Theo Ngày")
+        output = io.BytesIO(build_total_workbook(
+            df_final_to_save, st.session_state['salary_details'], st.session_state.get('std_days', 25),
+            staff=st.session_state.get('staff_now'), orders=st.session_state.get('orders')))
 
         st.download_button(
             label="📥 Tải xuống Bảng lương (Excel)",
