@@ -7,7 +7,7 @@ class SalaryCalculator:
     Logic xử lý lương cho dự án #koi.
     Sử dụng Tên nhân viên (Name) làm khóa chính để so khớp.
     """
-    def __init__(self, checkin_df, staff_df, standard_days=26, paid_holidays=None):
+    def __init__(self, checkin_df, staff_df, standard_days=25, paid_holidays=None):
         self.df_checkin = checkin_df
         self.df_staff = staff_df
         self.standard_days = standard_days
@@ -277,13 +277,18 @@ class SalaryCalculator:
             res['OT_Amt'] = res['OT_Hours'] * hourly_rate * 1.2
             res['Penalty_Amt'] = 0
 
-            if s_type == 'Giờ':
+            if s_type == 'Cứng':
                 res['Work_Day'] = 1
-                res['Daily_Pay'] = res['Work_Hours'] * base
+                res['Daily_Pay'] = 0
+            elif s_type == 'Giờ':
+                res['Work_Day'] = 1
+                res['Paid_Min'] = round(res['Work_Hours'] * 60)
+                res['Daily_Pay'] = res['Paid_Min'] * base / 60
             else:
-                mins = paid_minutes()
+                mins = round(paid_minutes())
                 res['Paid_Min'] = mins
-                res['Work_Day'] = mins / 480
+                # Ngày công = có đi làm trong khung giờ (đếm nguyên ngày); tiền tính theo phút thật.
+                res['Work_Day'] = 1 if mins > 0 else 0
                 res['Daily_Pay'] = mins * hourly_rate / 60
 
             if row['IsSunday'] and role in ['Thợ thủ công', 'Thợ thủ công tập sự']:
@@ -337,6 +342,8 @@ class SalaryCalculator:
             total_sunday_bonus = group['Sunday_Bonus'].sum()
             
             base_earned = group['Daily_Pay'].sum()
+            if s_type == 'Cứng':
+                base_earned = base
             work_metric = group['Work_Day'].sum() if role not in ['Saleman', 'Intern'] else group['Work_Hours'].sum()
 
             # Đặc cách Tường Photo
@@ -349,9 +356,13 @@ class SalaryCalculator:
                         if role not in ['Saleman', 'Intern']:
                             work_metric += 1
             
-            # Hoa hồng Saleman
+            # Hoa hồng (A Khoa 06/12/2026): Doanh thu × Commission % (cột trong employees.csv).
+            # Không có cột % thì giữ luật bậc cũ cho Saleman.
+            pct = self._pct(name)
             commission = 0
-            if role == 'Saleman' and revenue >= 80_000_000:
+            if pct is not None:
+                commission = revenue * pct / 100
+            elif role == 'Saleman' and revenue >= 80_000_000:
                 if revenue <= 120_000_000:
                     commission = revenue * 0.03
                 else:
@@ -359,8 +370,18 @@ class SalaryCalculator:
             
             total_income = base_earned + total_ot + total_sunday_bonus + commission - total_penalty
             
+            paid_min = group['Paid_Min'].fillna(0).sum() if 'Paid_Min' in group else 0
+            sun_mask = group['IsSunday'].fillna(False).astype(bool) if 'IsSunday' in group else False
+            sun_min = group.loc[sun_mask, 'Paid_Min'].fillna(0).sum() if 'Paid_Min' in group else 0
+            per_min = (base / self.standard_days / 480) if s_type == 'Tháng' else ((base / 480) if s_type == 'Ngày' else (base / 60))
             summary.append({
                 'Tên': name,
+                'Loại lương': s_type,
+                'Ngày công chuẩn': self.standard_days,
+                'Đơn giá/phút': per_min,
+                'Phút làm': paid_min,
+                'Phút làm CN': sun_min,
+                'Giờ OT': group['OT_Hours'].sum(),
                 'Chức vụ': role,
                 'Lương Cơ Bản': base,
                 'Doanh Thu': revenue,
@@ -372,5 +393,22 @@ class SalaryCalculator:
                 'Phạt (Trễ/Sớm)': total_penalty,
                 'Tổng Thực Lãnh': total_income
             })
-            
+
+        done = {r['Tên'] for r in summary}
+        for _, st_ in self.df_staff.iterrows():
+            n = str(st_['Name']).strip()
+            if n in done or st_.get('Salary Type') != 'Cứng': continue
+            base = float(st_['Base Salary']); rev = float(st_.get('Revenue') or 0)
+            pct = self._pct(n); com = rev * pct / 100 if pct is not None else 0
+            summary.append({'Tên': n, 'Loại lương': 'Cứng', 'Ngày công chuẩn': self.standard_days, 'Đơn giá/phút': 0,
+                            'Phút làm': 0, 'Phút làm CN': 0, 'Giờ OT': 0, 'Chức vụ': st_['Role'], 'Lương Cơ Bản': base,
+                            'Doanh Thu': rev, 'Hoa Hồng': com, 'Ngày công/Giờ công': 0, 'Lương Ngày Thường': base,
+                            'Lương Chủ Nhật': 0, 'Tiền OT': 0, 'Phạt (Trễ/Sớm)': 0, 'Tổng Thực Lãnh': base + com})
         return pd.DataFrame(summary)
+
+    def _pct(self, name):
+        if 'Commission %' not in self.df_staff.columns: return None
+        m = self.df_staff[self.df_staff['Name'].astype(str).str.strip() == str(name).strip()]
+        if m.empty or pd.isna(m.iloc[0]['Commission %']): return None
+        v = float(m.iloc[0]['Commission %'])
+        return v if v > 0 else None

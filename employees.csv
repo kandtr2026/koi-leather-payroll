@@ -1,7 +1,7 @@
-Name,Role,Base Salary,Salary Type,Group Order,Revenue
-Thiên Ân,Thợ thủ công,13000000.0,Tháng,1.0,0
-Đô,Thợ thủ công,10000000.0,Tháng,1.0,0
-Phương Mập,Thợ thủ công,8000000.0,Tháng,1.0,0
-MỸ HẠNH,Saleman,30000.0,Giờ,4.0,22300000
-Thanh Hạnh,Thợ thủ công,7000000.0,Tháng,1.0,0
-Tuyen Nguyen,Marketing,10000000.0,Tháng,3.0,0
+Name,Role,Base Salary,Salary Type,Group Order,Revenue,Seller,Commission %
+Thiên Ân,Thợ thủ công,13000000.0,Tháng,1.0,0,,0
+Đô,Thợ thủ công,10000000.0,Tháng,1.0,0,,0
+Phương Mập,Thợ thủ công,8000000.0,Tháng,1.0,0,,0
+MỸ HẠNH,Saleman,3000000.0,Cứng,4.0,22300000,Hạnh,3
+Thanh Hạnh,Thợ thủ công,7500000.0,Tháng,1.0,0,,0
+Tuyen Nguyen,Marketing,10000000.0,Tháng,3.0,0,Tuyên,3
