@@ -7,10 +7,12 @@ class SalaryCalculator:
     Logic xử lý lương cho dự án #koi.
     Sử dụng Tên nhân viên (Name) làm khóa chính để so khớp.
     """
-    def __init__(self, checkin_df, staff_df, standard_days=26):
+    def __init__(self, checkin_df, staff_df, standard_days=26, paid_holidays=None):
         self.df_checkin = checkin_df
         self.df_staff = staff_df
         self.standard_days = standard_days
+        # Ngày nghỉ có lương (vd ngày văn hoá công ty): list date / chuỗi 'YYYY-MM-DD'.
+        self.paid_holidays = sorted({pd.Timestamp(d).normalize() for d in (paid_holidays or [])})
         
         # Merge dữ liệu chấm công với danh sách nhân viên
         self.df = pd.merge(self.df_checkin, self.df_staff, on='Name', how='left')
@@ -226,34 +228,42 @@ class SalaryCalculator:
             res = {
                 'Late_Min': 0, 'Early_Min': 0, 'OT_Hours': 0, 'Work_Hours': 0, 
                 'Work_Day': 0, 'Penalty_Amt': 0, 'OT_Amt': 0, 'Daily_Pay': 0,
-                'Sunday_Bonus': 0
+                'Sunday_Bonus': 0, 'Paid_Min': 0, 'Note': ''
             }
 
             if in_t is None or out_t is None:
                 results.append(res)
                 continue
 
-            # 1. Tính Giờ làm việc
+            # LUẬT (A Khoa 06/12/2026): làm bao nhiêu PHÚT trả bấy nhiêu phút theo đơn giá.
+            # Lương Tháng/Ngày: chỉ tính phút nằm trong khung START–END, trừ nghỉ trưa
+            # (đến sớm trước 9:00 không cộng; sau 18:30 là OT tính riêng). Đủ khung = 480 phút = 1 công.
+            # Không còn "đủ công rồi phạt trễ/sớm": Late/Early chỉ để xem, Penalty_Amt = 0.
             t_in = datetime.combine(datetime.min, in_t)
             t_out = datetime.combine(datetime.min, out_t)
             duration = (t_out - t_in).total_seconds() / 3600
-            
             if role != 'Saleman':
                 if in_t < LUNCH_START and out_t > LUNCH_END:
                     duration -= 1
-                    
             res['Work_Hours'] = max(0, duration)
 
-            # 2. Tính Đi trễ / Về sớm
-            if role in ['Thợ thủ công', 'Thợ thủ công tập sự', 'Marketing']:
-                actual_start = time(14, 0) if "Tường Photo" in str(row['Name']) else START_TIME
-                
-                if in_t > actual_start:
-                    res['Late_Min'] = (datetime.combine(datetime.min, in_t) - datetime.combine(datetime.min, actual_start)).total_seconds() / 60
-                if out_t < END_TIME:
-                    res['Early_Min'] = (datetime.combine(datetime.min, END_TIME) - datetime.combine(datetime.min, out_t)).total_seconds() / 60
+            actual_start = time(14, 0) if "Tường Photo" in str(row['Name']) else START_TIME
+            if in_t > actual_start:
+                res['Late_Min'] = (datetime.combine(datetime.min, in_t) - datetime.combine(datetime.min, actual_start)).total_seconds() / 60
+            if out_t < END_TIME:
+                res['Early_Min'] = (datetime.combine(datetime.min, END_TIME) - datetime.combine(datetime.min, out_t)).total_seconds() / 60
 
-            # 3. Tính OT
+            def paid_minutes():
+                s_ = max(t_in, datetime.combine(datetime.min, actual_start))
+                e_ = min(t_out, datetime.combine(datetime.min, END_TIME))
+                if e_ <= s_: return 0.0
+                m = (e_ - s_).total_seconds() / 60
+                ls = max(s_, datetime.combine(datetime.min, LUNCH_START))
+                le = min(e_, datetime.combine(datetime.min, LUNCH_END))
+                if le > ls: m -= (le - ls).total_seconds() / 60
+                return max(0.0, m)
+
+            # 3. OT (giữ nguyên)
             if role in ['Thợ thủ công', 'Thợ thủ công tập sự'] and not row['IsSunday']:
                 if out_t > OT_START:
                     res['OT_Hours'] = (datetime.combine(datetime.min, out_t) - datetime.combine(datetime.min, OT_START)).total_seconds() / 3600
@@ -263,27 +273,48 @@ class SalaryCalculator:
             if s_type == 'Tháng': hourly_rate = base / self.standard_days / 8
             elif s_type == 'Ngày': hourly_rate = base / 8
             elif s_type == 'Giờ': hourly_rate = base
-            
-            res['Penalty_Amt'] = (res['Late_Min'] + res['Early_Min']) * (hourly_rate / 60)
+
             res['OT_Amt'] = res['OT_Hours'] * hourly_rate * 1.2
-            
-            res['Work_Day'] = 1
-            
-            if s_type == 'Tháng':
-                res['Daily_Pay'] = base / self.standard_days
-            elif s_type == 'Ngày':
-                res['Daily_Pay'] = base
-            elif s_type == 'Giờ':
+            res['Penalty_Amt'] = 0
+
+            if s_type == 'Giờ':
+                res['Work_Day'] = 1
                 res['Daily_Pay'] = res['Work_Hours'] * base
+            else:
+                mins = paid_minutes()
+                res['Paid_Min'] = mins
+                res['Work_Day'] = mins / 480
+                res['Daily_Pay'] = mins * hourly_rate / 60
 
             if row['IsSunday'] and role in ['Thợ thủ công', 'Thợ thủ công tập sự']:
                 res['Sunday_Bonus'] = res['Daily_Pay']
             else:
                 res['Sunday_Bonus'] = 0
-            
+
             results.append(res)
 
-        self.df_final = pd.concat([self.df, pd.DataFrame(results)], axis=1)
+        self.df_final = pd.concat([self.df.reset_index(drop=True), pd.DataFrame(results)], axis=1)
+
+        # Ngày nghỉ có lương: NV lương Tháng/Ngày (đang có trong file chấm công) không chấm ngày đó
+        # → cộng 1 công đủ (480 phút). Ai vẫn đi làm ngày đó thì giữ dòng thật, không cộng thêm.
+        if self.paid_holidays:
+            extra = []
+            staff_rows = self.df_final.dropna(subset=['Role']).drop_duplicates('Name')
+            for _, st_ in staff_rows.iterrows():
+                if st_['Salary Type'] not in ('Tháng', 'Ngày'): continue
+                worked = set(pd.to_datetime(self.df_final.loc[self.df_final['Name'] == st_['Name'], 'Date']).dt.normalize())
+                daily = st_['Base Salary'] / self.standard_days if st_['Salary Type'] == 'Tháng' else st_['Base Salary']
+                for h in self.paid_holidays:
+                    if h in worked: continue
+                    r_ = {c: st_[c] for c in ('Name', 'Role', 'Base Salary', 'Salary Type', 'Revenue', 'Group Order') if c in st_}
+                    r_.update({'Date': h, 'Check-in': '', 'Check-out': '', 'IsSunday': h.weekday() == 6,
+                               'Late_Min': 0, 'Early_Min': 0, 'OT_Hours': 0, 'Work_Hours': 8, 'Work_Day': 1,
+                               'Penalty_Amt': 0, 'OT_Amt': 0, 'Daily_Pay': daily, 'Sunday_Bonus': 0,
+                               'Paid_Min': 480, 'Note': 'Nghỉ có lương'})
+                    extra.append(r_)
+            if extra:
+                self.df_final = pd.concat([self.df_final, pd.DataFrame(extra)], ignore_index=True)
+                self.df_final = self.df_final.sort_values(['Name', 'Date']).reset_index(drop=True)
         return self.df_final
 
     def calculate_monthly_salary(self):
